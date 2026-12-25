@@ -20,7 +20,7 @@
     if (h.startsWith('blob:') || h.startsWith('data:image') || h.startsWith('data:video')) return true;
     try { const u = new URL(h); return /googleusercontent\.com$|storage\.googleapis\.com$/.test(u.hostname) || /\.(png|jpe?g|webp|mp4)(\?|$)/i.test(u.pathname); } catch { return false; }
   };
-  const should = a => cfg.enabled && cfg.autoRemoval && !bypass.has(a) && looksMedia(a) && (a.hasAttribute('download') || (a.href || '').startsWith('blob:'));
+  const should = a => cfg.enabled && cfg.autoRemoval && !bypass.has(a) && !a.dataset.scSave && looksMedia(a) && (a.hasAttribute('download') || (a.href || '').startsWith('blob:'));
 
   async function intercept(a) {
     const href = a.href, name = a.getAttribute('download') || '';

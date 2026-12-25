@@ -78,7 +78,7 @@
     <div class="row"><div><span>Auto-check every 15 days</span><small id="updInfo">Not checked yet</small></div><button class="btn mid" id="updNow" style="flex:none;padding:0 12px">Check now</button></div>
     <div id="updList"></div>
     <div class="row"><div style="flex:1"><span>Update feed URL (optional)</span><small>JSON: {"version":"2.1.0","url":"…","notes":"…","zip":"https://…/sparkle-cleaner-2.1.0.zip","sha256":"…"} — <i>zip</i> + <i>sha256</i> are needed to apply it</small><input id="updFeed" type="url" placeholder="https://…/sparkle-cleaner.json" style="width:100%;margin-top:6px"></div></div>
-    <div class="row"><div style="flex:1"><span>Extension folder</span><small id="dirInfo">Not chosen — needed to apply updates</small></div><button class="btn mid" id="pickDir" style="flex:none;padding:0 12px">Choose…</button></div>
+    <div class="row" id="dirRow"><div style="flex:1"><span>Extension folder</span><small id="dirInfo">Not chosen — needed to apply updates</small></div><button class="btn mid" id="pickDir" style="flex:none;padding:0 12px">Choose…</button></div>
     <div id="updStatus" role="status" style="font-size:12px;margin:6px 0"></div>
     <button class="btn mid" id="reloadExt" style="width:100%">Reload extension</button>
     <h4>About</h4>

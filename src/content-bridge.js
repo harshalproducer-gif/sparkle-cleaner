@@ -47,6 +47,7 @@
   };
   function save(blob, filename) {
     const u = URL.createObjectURL(blob), a = document.createElement('a'); a.href = u; a.download = filename; a.style.display = 'none';
+    a.dataset.scSave = '1'; // tells content-main.js this file is already clean, so it isn't caught and processed again
     document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 60000);
   }
 
@@ -59,7 +60,8 @@
       const isVideo = blob.type.startsWith('video/');
       if (isVideo) t.set('Removing watermark from video — this takes about as long as the clip…');
       await chrome.runtime.sendMessage({ type: 'wm-ensure' });
-      const r = await chrome.runtime.sendMessage({ type: 'wm-process', dataUrl: await blobToDataUrl(blob) });
+      const { settings } = await chrome.storage.local.get('settings');
+      const r = await chrome.runtime.sendMessage({ type: 'wm-process', settings, dataUrl: await blobToDataUrl(blob) });
       t.close();
       if (!r?.ok) { toast('Error: ' + (r?.error || 'processing failed'), { kind: 'err' }); return 'proceed'; }
       if (!r.found) { toast(r.note + ' Downloading original.', { kind: 'warn' }); return 'proceed'; }

@@ -34,6 +34,93 @@ const WM = (() => {
     return out;
   }
 
+  // ---- known placements -------------------------------------------------------------------------------
+  // Gemini and Flow put the sparkle at a few fixed sizes and margins. At such a spot a much weaker signal is
+  // enough, so these are tried first; the free search below handles everything else. Layout list follows
+  // GargantuaX/gemini-watermark-remover v1.0.48 (MIT), including the Flow exports scaled to 1/15 of the short side.
+  const KNOWN = [[48, 96], [48, 32], [96, 192], [96, 64], [48, 89], [46, 32]]; // [size, margin]
+  const pairCache = new Map(), median = a => { a.sort((x, y) => x - y); return a[a.length >> 1]; };
+  // Pairs (inside the logo, just outside it) all round the outline, tagged with the quarter they belong to.
+  function outlinePairs(n) {
+    if (pairCache.has(n)) return pairCache.get(n);
+    const t = resampleAlpha(SETS[1].a, 96, n), D = Math.max(2, Math.round(n / 24)), P = []; let tm = 0; for (const v of t) if (v > tm) tm = v;
+    const T = (x, y) => (x >= 0 && y >= 0 && x < n && y < n ? t[y * n + x] : 0);
+    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+      const v = t[y * n + x]; if (v < 0.6 * tm) continue;
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const qx = x + dx * 2 * D, qy = y + dy * 2 * D;
+        if (T(qx, qy) > 0.02 || T(x + dx * D, y + dy * D) < 0.02) continue;
+        P.push(x, y, qx, qy, v / tm, (x >= n / 2 ? 1 : 0) + (y >= n / 2 ? 2 : 0));
+      }
+    }
+    if (pairCache.size > 200) pairCache.clear();
+    pairCache.set(n, P); return P;
+  }
+  // Opacity of a white star of size n at x,y as seen by each quarter of its outline. A real logo gives the same
+  // positive opacity in all four; an edge or texture in the scene does not.
+  function outlineCheck(wn, x, y, n, quick) {
+    const P = outlinePairs(n), { L, cw, ch } = wn, q = [[], [], [], []], all = [], tot = [0, 0, 0, 0], hop = quick ? 6 * Math.max(1, Math.floor(P.length / 6 / 160)) : 6;
+    for (let k = 0; k < P.length; k += hop) {
+      const X = x + P[k + 2], Y = y + P[k + 3], ix = x + P[k], iy = y + P[k + 1]; tot[P[k + 5]]++;
+      if (X < 0 || Y < 0 || X >= cw || Y >= ch || ix < 0 || iy < 0 || ix >= cw || iy >= ch) continue;
+      const out = 255 - L[Y * cw + X]; if (out < 12) continue; // white on white says nothing
+      const r = Math.max(-1, Math.min(1, (1 - (255 - L[iy * cw + ix]) / out) / P[k + 4]));
+      q[P[k + 5]].push(r); all.push(r);
+    }
+    if (all.length < 20) return null;
+    const qs = q.filter((a, i) => a.length >= Math.max(5, 0.25 * tot[i])).map(median); if (qs.length < 3) return null;
+    const op = median(all), dev = median(all.map(v => Math.abs(v - op)));
+    return { op, dev, qmin: Math.min(...qs), qmax: Math.max(...qs), score: op / (dev + 0.02) };
+  }
+  const isLogo = (r, strict) => !!r && r.op >= 0.2 && r.op <= 0.8 && r.qmin >= (strict ? 0.2 : 0.17) && r.qmax <= 0.95 && (!strict || r.score >= 2);
+  function lumaWindow(c, x0, y0, cw, ch) {
+    const d = c.getImageData(x0, y0, cw, ch).data, L = new Float32Array(cw * ch);
+    for (let i = 0; i < L.length; i++) L[i] = 0.2126 * d[i*4] + 0.7152 * d[i*4+1] + 0.0722 * d[i*4+2];
+    return { L, cw, ch, x0, y0 };
+  }
+  function findKnown(c, W, H, S) {
+    const sh = Math.min(W, H), side = Math.min(sh, c.maxWin || Infinity, Math.max(420, Math.round(0.48 * sh)));
+    const wn = lumaWindow(c, W - side, H - side, side, side); let best = null;
+    const probe = (n, m, dn, dp, strict) => {
+      for (let k = -dn; k <= dn; k++) for (let dy = -dp; dy <= dp; dy++) for (let dx = -dp; dx <= dp; dx++) {
+        const x = side - m - n + dx, y = side - m - n + dy, s = n + k; if (s < 20 || x < 0 || y < 0 || x + s > side || y + s > side) continue;
+        if (strict && !isLogo(outlineCheck(wn, x, y, s, true), false)) continue; // cheap look first
+        const r = outlineCheck(wn, x, y, s); if (!isLogo(r, strict)) continue;
+        const rank = r.score * (1 - 0.08 * (Math.abs(dx) + Math.abs(dy) + Math.abs(k))); // the exact spot wins near-ties
+        if (!best || rank > best.rank) best = { ...r, rank, strict, x: x + wn.x0, y: y + wn.y0, n: s };
+      }
+    };
+    for (const [n, m] of [...KNOWN, [Math.round(sh / 15), Math.round(2 * sh / 15)]]) probe(n, m, 1, 2, false);
+    // resized copies keep the proportions: margin = 2x (current), 1.5x (some videos) or 2/3x (older) the logo size
+    if (!best) for (let n = 24; n <= Math.min(200, 0.14 * sh); n++) for (const k of [2, 1.5, 2 / 3]) probe(n, Math.round(k * n), 0, 1, true);
+    if (!best) return null;
+    if (best.strict) { // found by proportion only: walk to the best-fitting spot and size nearby
+      const fit = (x, y, n) => { const r = outlineCheck(wn, x - wn.x0, y - wn.y0, n); return isLogo(r, true) ? { ...r, x, y, n, strict: true } : null; };
+      for (let it = 0; it < 40; it++) {
+        const { x, y, n } = best; let up = null;
+        for (const [a, b, d] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1], [-1, -1, 1], [1, 1, -1], [-1, -1, 2], [1, 1, -2], [-2, -2, 4], [2, 2, -4]]) {
+          if (n + d < 20) continue;
+          const r = fit(x + a, y + b, n + d); if (r && r.score > (up || best).score) up = r;
+        }
+        if (!up) break; best = up;
+      }
+    }
+    // opacity is 30% (current) or 50% (older logo) in practice; snap to it so busy backgrounds don't skew the reading
+    const op = Math.abs(best.op - 0.3) < 0.06 ? 0.3 : Math.abs(best.op - 0.5) < 0.06 ? 0.5 : best.op;
+    // each layout has its native logo version; another one is used only when it clearly fits better
+    const native = best.n >= 72 ? (W - best.x - best.n >= 1.8 * best.n ? '96b' : '96') : '48';
+    // on busy backgrounds the outline repair blurs more than it hides, so ease it off there
+    const repair = Math.max(0.1, Math.min(1, 1 - (best.dev - 0.02) / 0.05));
+    let pick = null;
+    for (const s of setsFor(S)) {
+      let top = 0; for (const v of s.a) if (v > top) top = v;
+      const peak = median(Array.from(s.a).filter(v => v > 0.8 * top)); // the logo's flat body, not a single noisy maximum
+      const f = { x: best.x, y: best.y, n: best.n, h: best.n, s, g: op * 255 / peak, ncc: Math.min(1, best.qmin / op), min: -1, known: true, repair };
+      f.E = edgeEnergy(c, f, f.g) * (s.id === native ? 0.88 : 1); if (!pick || f.E < pick.E) pick = f;
+    }
+    return pick;
+  }
+
   // Find the sparkle in the bottom-right corner (or around `hint`) by luma correlation. Sizes and margins
   // are searched relative to the logo itself, so any resolution / aspect ratio works. Exports place the
   // logo with equal right and bottom margins, so the first pass only walks that diagonal (fast, and few
@@ -157,7 +244,9 @@ const WM = (() => {
       stage = 'pair'; for (let dn = -3; dn <= 3; dn++) for (let dy = -3; dy <= 3; dy++) for (let dx = -3; dx <= 3; dx++) pscore(pbest.wn, pbest.s, pbest.n + dn, pbest.lx + dx, pbest.ly + dy);
       score(pbest.wn, pbest.s, pbest.n, pbest.lx, pbest.ly);
       const f = sb.pair || { x: pbest.x, y: pbest.y, n: pbest.n, ncc: 0, s: pbest.s, wn: pbest.wn, lx: pbest.lx, ly: pbest.ly };
-      f.min = -1; f.viaPairs = true; return aspect(f);
+      f.min = -1; f.viaPairs = true;
+      if (isLogo(outlineCheck({ L: f.wn.L, cw: f.wn.cw, ch: f.wn.ch }, f.lx, f.ly, f.n), true)) return aspect(f);
+      stage = null; best = null; // plain texture, not a logo: keep looking
     }
 
     // pass 2: free 2-D search (unequal margins / other layouts)
@@ -177,6 +266,7 @@ const WM = (() => {
   // Auto mode tries every logo variant and keeps the one that leaves the least outline behind after
   // removal (correlation alone can't tell the 2026 sparkle from the standard one).
   function findSparkle(c, W, H, S, hint) {
+    if (!hint) { const k = findKnown(c, W, H, S); if (k) return k; }
     if (S.logo !== 'auto') { const f = findSparkleOne(c, W, H, S, hint); return f && ok(f) ? alignFit(c, f) : f; }
     // 1) locate with one variant (full search), 2) re-fit the others around that spot, 3) pick by outline residue
     let base = findSparkleOne(c, W, H, { ...S, logo: '96' }, hint);
@@ -240,7 +330,10 @@ const WM = (() => {
     let seed = (x * 73856093) ^ (y * 19349663) ^ ((Math.random() * 1e9) | 0);
     const rnd = () => ((seed = (seed * 1664525 + 1013904223) | 0) >>> 8) / 8388608 - 1;
     for (const p of band) { const nz = sig ? rnd() * sig : 0;
-      for (let k = 0; k < 3; k++) { const v = px[p * 4 + k] * (1 - strength) + (cur[p * 4 + k] + nz) * strength; px[p * 4 + k] = v < 0 ? 0 : v > 255 ? 255 : v; } }
+      // at a known placement the inversion is exact, so a big change here is scene detail (text, lines), not logo residue
+      const df = S.keepDetail ? Math.max(Math.abs(cur[p * 4] - px[p * 4]), Math.abs(cur[p * 4 + 1] - px[p * 4 + 1]), Math.abs(cur[p * 4 + 2] - px[p * 4 + 2])) : 0;
+      const st = strength * Math.max(0, 1 - df / 28);
+      for (let k = 0; k < 3; k++) { const v = px[p * 4 + k] * (1 - st) + (cur[p * 4 + k] + nz) * st; px[p * 4 + k] = v < 0 ? 0 : v > 255 ? 255 : v; } }
     c.putImageData(reg, rx, ry);
   }
 
@@ -363,7 +456,7 @@ const WM = (() => {
   function removeSparkle(c, f, S) {
     const g = f.g || (f.g = estimateGain(c, f));
     const fh = f.h || f.n, n2 = Math.max(8, Math.round(f.n * S.maskScale)), h2 = Math.max(8, Math.round(fh * S.maskScale));
-    removeMap(c, f.x - Math.round((n2 - f.n) / 2), f.y - Math.round((h2 - fh) / 2), n2, h2, resampleAlpha(f.s.a, f.s.size, n2, h2), { ...S, gain: S.gain * g });
+    removeMap(c, f.x - Math.round((n2 - f.n) / 2), f.y - Math.round((h2 - fh) / 2), n2, h2, resampleAlpha(f.s.a, f.s.size, n2, h2), { ...S, gain: S.gain * g, cleanup: S.cleanup * (f.repair ?? 1), keepDetail: !!f.known });
   }
 
   const canvasOf = (w, h) => { const cv = document.createElement('canvas'); cv.width = w; cv.height = h; return cv; };
@@ -440,6 +533,7 @@ const WM = (() => {
     const f = findSparkle(corner, W, H, S, hint);
     if (!ok(f)) return null;
     f.g = estimateGain(corner, f);
+    f.known = false; f.repair = 1; // compression softens the logo's outline in videos, so it needs the full repair
     return { kind: 'sparkle', f };
   }
   function applyPlan(c, plan, S) {
@@ -448,6 +542,50 @@ const WM = (() => {
     else removeSparkle(c, plan.f, S);
   }
 
+
+  const KNOWN_FPS = [23.976, 24, 25, 29.97, 30, 47.952, 48, 50, 59.94, 60];
+  const snapFps = fps => { const best = KNOWN_FPS.reduce((a, b) => (Math.abs(b - fps) < Math.abs(a - fps) ? b : a)); return Math.abs(best - fps) / best < 0.03 ? best : Math.round(fps * 100) / 100; };
+
+  // Small MP4 reader: exact frame rate, and the original AAC packets so audio can be copied without re-encoding
+  // (Firefox has no AAC encoder). Returns {} for anything it doesn't understand (other containers, fragmented files).
+  function readMp4(buf) {
+    const d = new DataView(buf), u8 = new Uint8Array(buf), out = {};
+    const type = p => String.fromCharCode(u8[p + 4], u8[p + 5], u8[p + 6], u8[p + 7]);
+    const boxes = (a, b) => { const l = []; while (a + 8 <= b) { let n = d.getUint32(a), h = 8; if (n === 1) { n = Number(d.getBigUint64(a + 8)); h = 16; } else if (n === 0) n = b - a; if (n < h || a + n > b) break; l.push({ t: type(a), a: a + h, b: a + n }); a += n; } return l; };
+    const get = (box, ...path) => { for (const t of path) { box = box && boxes(box.a, box.b).find(x => x.t === t); } return box; };
+    const moov = boxes(0, buf.byteLength).find(x => x.t === 'moov'); if (!moov) return out;
+    const movieScale = (m => (m ? d.getUint32(m.a + (u8[m.a] ? 20 : 12)) : 0))(get(moov, 'mvhd'));
+    for (const trak of boxes(moov.a, moov.b).filter(x => x.t === 'trak')) {
+      const mdhd = get(trak, 'mdia', 'mdhd'), hdlr = get(trak, 'mdia', 'hdlr'), stbl = get(trak, 'mdia', 'minf', 'stbl'); if (!mdhd || !hdlr || !stbl) continue;
+      const scale = d.getUint32(mdhd.a + (u8[mdhd.a] ? 20 : 12)), kind = type(hdlr.a + 4), stts = get(stbl, 'stts'); if (!stts || !scale) continue;
+      const deltas = []; let count = 0; for (let i = 0, n = d.getUint32(stts.a + 4); i < n; i++) { const c = d.getUint32(stts.a + 8 + i * 8); deltas.push([c, d.getUint32(stts.a + 12 + i * 8)]); count += c; }
+      if (kind === 'vide' && !out.fps && count > 1) {
+        const by = new Map(); for (const [c, x] of deltas) by.set(x, (by.get(x) || 0) + c);
+        const [x, c] = [...by].sort((a, b) => b[1] - a[1])[0]; if (x && c >= 0.9 * (count - 1)) out.fps = snapFps(scale / x);
+      }
+      if (kind !== 'soun' || out.audio) continue;
+      const stsd = get(stbl, 'stsd'), stsz = get(stbl, 'stsz'), stsc = get(stbl, 'stsc'), stco = get(stbl, 'stco') || get(stbl, 'co64'); if (!stsd || !stsz || !stsc || !stco || !count) continue;
+      const entry = boxes(stsd.a + 8, stsd.b)[0]; if (!entry || entry.t !== 'mp4a' || d.getUint16(entry.a + 8) !== 0) continue;
+      const esds = boxes(entry.a + 28, entry.b).find(x => x.t === 'esds'); if (!esds) continue;
+      // esds descriptors: 3 (ES) > 4 (decoder config, type 0x40 = AAC) > 5 (AudioSpecificConfig)
+      let asc = null, aac = false;
+      const desc = (a, b) => { while (a + 2 <= b) { const tag = u8[a++]; let n = 0, c; do { c = u8[a++]; n = n << 7 | c & 127; } while (c & 128); const e = Math.min(b, a + n);
+        if (tag === 3) { const f = u8[a + 2]; desc(a + 3 + (f & 128 ? 2 : 0) + (f & 64 ? 1 + u8[a + 3] : 0) + (f & 32 ? 2 : 0), e); } else if (tag === 4) { aac = u8[a] === 0x40; desc(a + 13, e); } else if (tag === 5) asc = u8.slice(a, e); a = e; } };
+      desc(esds.a + 4, esds.b); if (!aac || !asc || asc.length < 2 || asc[0] >> 3 !== 2) continue; // plain AAC-LC only
+      const RATES = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350], rate = RATES[(asc[0] & 7) << 1 | asc[1] >> 7], ch = asc[1] >> 3 & 15; if (!rate || !ch) continue;
+      const fixed = d.getUint32(stsz.a + 4), n = d.getUint32(stsz.a + 8), runs = d.getUint32(stsc.a + 4), chunks = d.getUint32(stco.a + 4), wide = stco.t === 'co64', packets = [];
+      for (let c = 0, r = 0, k = 0; c < chunks && k < n; c++) {
+        while (r + 1 < runs && d.getUint32(stsc.a + 8 + (r + 1) * 12) <= c + 1) r++;
+        let o = wide ? Number(d.getBigUint64(stco.a + 8 + c * 8)) : d.getUint32(stco.a + 8 + c * 4);
+        for (let i = d.getUint32(stsc.a + 12 + r * 12); i > 0 && k < n; i--, k++) { const z = fixed || d.getUint32(stsz.a + 12 + k * 4); if (o + z > u8.length) return out; packets.push(u8.subarray(o, o + z)); o += z; }
+      }
+      // the edit list says how much encoder lead-in to drop, or how long to wait before the sound starts
+      let skip = 0, delay = 0; const elst = get(trak, 'edts', 'elst');
+      if (elst) { const v1 = u8[elst.a] === 1, sz = v1 ? 20 : 12; for (let i = 0, m = d.getUint32(elst.a + 4); i < m; i++) { const q = elst.a + 8 + i * sz, mt = v1 ? Number(d.getBigInt64(q + 8)) : d.getInt32(q + 4), len = v1 ? Number(d.getBigUint64(q)) : d.getUint32(q); if (mt < 0) { if (movieScale) delay += len / movieScale; } else { skip = Math.round(mt / scale * rate / 1024); break; } } }
+      out.audio = { packets: packets.slice(skip), rate, ch, asc, delay };
+    }
+    return out;
+  }
 
   // Constant-frame-rate H.264 + AAC MP4 (opens in DaVinci Resolve / Premiere). Frame-accurate: seeks every frame.
   async function detectFps(v) {
@@ -462,14 +600,13 @@ const WM = (() => {
     const d = times.slice(1).map((t, i) => t - times[i]).filter(x => x > 0.004).sort((a, b) => a - b);
     if (!d.length) return 30;
     const fps = 1 / d[d.length >> 1];
-    const known = [23.976, 24, 25, 29.97, 30, 47.952, 48, 50, 59.94, 60];
-    const best = known.reduce((a, b) => (Math.abs(b - fps) < Math.abs(a - fps) ? b : a));
-    return Math.abs(best - fps) / best < 0.03 ? best : Math.round(fps * 100) / 100;
+    return snapFps(fps);
   }
   async function encodeCFR(v, blob, cv, c, apply, plan, onProgress) {
     const W = v.videoWidth & ~1, H = v.videoHeight & ~1, dur = v.duration;
     if (!W || !H || !isFinite(dur)) return null;
-    const fps = await detectFps(v), N = Math.max(1, Math.round(dur * fps));
+    let info = {}; try { info = readMp4(await blob.arrayBuffer()); } catch { /* not a readable MP4 */ }
+    const fps = info.fps || await detectFps(v), N = Math.max(1, Math.round(dur * fps));
     const srcBps = blob.size * 8 / dur, bitrate = Math.round(Math.min(40e6, Math.max(8e6, srcBps * 1.5)));
     const level = W * H > 1920 * 1088 ? '640034' : '640028';
     let vcfg = null;
@@ -478,38 +615,45 @@ const WM = (() => {
       if ((await VideoEncoder.isConfigSupported(cfg)).supported) { vcfg = cfg; break; }
     }
     if (!vcfg) return null;
-    // audio: decode whole track, re-encode as AAC
+    // audio: decode the whole track and re-encode as AAC; without an AAC encoder (Firefox) copy the original
+    // AAC packets, and only if that isn't possible either use Opus
     let pcm = null;
     try {
       const ac = new AudioContext({ sampleRate: 48000 });
       const buf = await ac.decodeAudioData(await blob.arrayBuffer()); ac.close();
       if (buf.length && buf.numberOfChannels) pcm = buf;
     } catch { /* no audio track */ }
-    let acfg = null;
+    let acfg = null, copy = null;
     if (pcm) {
       const ch = Math.min(2, pcm.numberOfChannels);
       const cfg = { codec: 'mp4a.40.2', sampleRate: 48000, numberOfChannels: ch, bitrate: 192000 };
-      if ((await AudioEncoder.isConfigSupported(cfg)).supported) acfg = cfg; else pcm = null;
+      if ((await AudioEncoder.isConfigSupported(cfg)).supported) acfg = cfg;
+      else if (info.audio) copy = info.audio;
+      else { cfg.codec = 'opus'; if ((await AudioEncoder.isConfigSupported(cfg)).supported) acfg = cfg; }
     }
     const target = new Mp4Muxer.ArrayBufferTarget();
     const muxer = new Mp4Muxer.Muxer({ target, fastStart: 'in-memory', firstTimestampBehavior: 'offset',
       video: { codec: 'avc', width: W, height: H, frameRate: fps },
-      ...(acfg ? { audio: { codec: 'aac', numberOfChannels: acfg.numberOfChannels, sampleRate: 48000 } } : {}) });
+      ...(copy ? { audio: { codec: 'aac', numberOfChannels: copy.ch, sampleRate: copy.rate } } : acfg ? { audio: { codec: acfg.codec === 'opus' ? 'opus' : 'aac', numberOfChannels: acfg.numberOfChannels, sampleRate: 48000 } } : {}) });
     let err = null;
     const venc = new VideoEncoder({ output: (ch, m) => muxer.addVideoChunk(ch, m), error: e => (err = e) });
     venc.configure(vcfg);
     const step = 1e6 / fps, gop = Math.max(1, Math.round(fps * 2));
     for (let i = 0; i < N; i++) {
       if (err) throw err;
+      if (v.error) throw new Error('Video decoding stopped: ' + (v.error.message || 'code ' + v.error.code)); // otherwise the last good frame would repeat to the end
       await seek(v, Math.min(dur - 0.001, (i + 0.5) / fps));
       c.drawImage(v, 0, 0, W, H, 0, 0, W, H); apply();
       const f = new VideoFrame(cv, { timestamp: Math.round(i * step), duration: Math.round(step) });
       venc.encode(f, { keyFrame: i % gop === 0 }); f.close();
-      while (venc.encodeQueueSize > 6) await new Promise(r => setTimeout(r, 4));
+      while (venc.encodeQueueSize > 6 && !err) await new Promise(r => setTimeout(r, 4));
       if (i % 3 === 0) onProgress(Math.min(99, Math.round(i / N * 100)));
     }
     await venc.flush(); venc.close();
-    if (acfg) {
+    if (copy) {
+      const us = 1024e6 / copy.rate, meta = { decoderConfig: { codec: 'mp4a.40.2', numberOfChannels: copy.ch, sampleRate: copy.rate, description: copy.asc } };
+      for (let i = 0; i < copy.packets.length; i++) { const t = copy.delay * 1e6 + i * us; if (t >= dur * 1e6) break; muxer.addAudioChunkRaw(copy.packets[i].slice(), 'key', t, us, meta); }
+    } else if (acfg) {
       const aenc = new AudioEncoder({ output: (ch, m) => muxer.addAudioChunk(ch, m), error: e => (err = e) });
       aenc.configure(acfg);
       const chn = acfg.numberOfChannels, CH = 4096, total = Math.min(pcm.length, Math.round(dur * 48000));
@@ -518,27 +662,34 @@ const WM = (() => {
         for (let k = 0; k < chn; k++) data.set(pcm.getChannelData(k).subarray(o, o + n), k * n);
         const ad = new AudioData({ format: 'f32-planar', sampleRate: 48000, numberOfFrames: n, numberOfChannels: chn, timestamp: Math.round(o / 48000 * 1e6), data });
         aenc.encode(ad); ad.close();
-        while (aenc.encodeQueueSize > 20) await new Promise(r => setTimeout(r, 4));
+        while (aenc.encodeQueueSize > 20 && !err) await new Promise(r => setTimeout(r, 4));
       }
       await aenc.flush(); aenc.close();
     }
     if (err) throw err;
     muxer.finalize(); onProgress(100);
     return { found: true, blob: new Blob([target.buffer], { type: 'video/mp4' }), ext: 'mp4',
-      note: `${plan.kind === 'veo' ? 'Veo text' : 'Sparkle'} removed · ${fps} fps H.264${acfg ? ' + AAC' : ' (no audio)'} MP4, editor-friendly.` };
+      note: `${plan.kind === 'veo' ? 'Veo text' : 'Sparkle'} removed · ${fps} fps H.264${copy ? ' + original audio' : acfg ? (acfg.codec === 'opus' ? ' + Opus audio' : ' + AAC') : ' (no audio)'} MP4${acfg && acfg.codec === 'opus' ? '. Some editors cannot read Opus sound.' : ', editor-friendly.'}` };
   }
 
   async function processVideo(blob, S, onProgress = () => {}, plan) {
     S = { ...DEFAULTS, ...S };
-    const v = await loadVideo(blob);
+    let v = await loadVideo(blob);
     try {
       const W = v.videoWidth, H = v.videoHeight, cv = canvasOf(W, H), c = cv.getContext('2d', { willReadFrequently: true });
       if (!plan) plan = await detectVideo(v, S);
       if (!plan) return { found: false, blob, note: 'No watermark found in this video.' };
       const apply = () => applyPlan(c, plan, S);
       if (typeof VideoEncoder !== 'undefined' && typeof AudioEncoder !== 'undefined' && typeof Mp4Muxer !== 'undefined') {
-        try { const r = await encodeCFR(v, blob, cv, c, apply, plan, onProgress); if (r) return r; }
-        catch (e) { console.warn('CFR export failed, falling back to real-time recording', e); await seek(v, 0); }
+        for (let tries = 0; tries < 3; tries++) {
+          try { const r = await encodeCFR(v, blob, cv, c, apply, plan, onProgress); if (r) return r; break; }
+          catch (e) {
+            // browsers close idle codecs in the background and decoders can fail once; a fresh start usually works
+            const again = tries < 2 && (e.name === 'QuotaExceededError' || /reclaimed|decod/i.test(e.message || ''));
+            console.warn(again ? 'Video export interrupted, starting again' : 'CFR export failed, falling back to real-time recording', e);
+            URL.revokeObjectURL(v._url); v = await loadVideo(blob); if (!again) break;
+          }
+        }
       }
       let hasAudio = true, ac = null, dest = null;
       try { ac = new AudioContext(); const s = ac.createMediaElementSource(v); dest = ac.createMediaStreamDestination(); s.connect(dest); await ac.resume(); if (ac.state !== 'running') hasAudio = false; } catch { hasAudio = false; }

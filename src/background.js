@@ -2,14 +2,26 @@
 const UI_DEFAULTS = { enabled: true, autoRemoval: true, floatButton: true, flow: true, skipPreview: false,
   notify: true, autoDownload: true, dark: false };
 
-chrome.runtime.onInstalled.addListener(async () => {
+// Chrome opens the panel from the toolbar button by itself; Firefox shows the same page as a sidebar and has to be told.
+const panelOnClick = () => { if (chrome.sidePanel) chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }); };
+if (chrome.sidebarAction) chrome.action.onClicked.addListener(() => chrome.sidebarAction.toggle());
+function openPanel() {
+  if (chrome.sidePanel?.open) chrome.windows.getCurrent(w => chrome.sidePanel.open({ windowId: w.id }).catch(() => {}));
+  else chrome.tabs.create({ url: chrome.runtime.getURL('sidepanel.html') }); // Firefox won't open a sidebar from a notification
+}
+
+chrome.runtime.onInstalled.addListener(async details => {
   const cur = await chrome.storage.local.get(['ui']);
   await chrome.storage.local.set({ ui: { ...UI_DEFAULTS, ...(cur.ui || {}) } });
-  chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true });
+  if (details?.reason === 'update') { // this version already includes everything found so far, so start from its own list
+    const { updates } = await chrome.storage.local.get('updates');
+    if (updates) { await chrome.storage.local.set({ updates: { ...updates, upstream: {}, pending: [] } }); chrome.action.setBadgeText({ text: '' }); }
+  }
+  panelOnClick();
   scheduleUpdates(); checkUpdates(false);
 });
 chrome.runtime.onStartup.addListener(async () => {
-  chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true });
+  panelOnClick();
   await scheduleUpdates();
   const { updates } = await chrome.storage.local.get('updates');
   if (!updates?.lastCheck || Date.now() - updates.lastCheck > UPDATE_MIN * 60000) checkUpdates(false);
@@ -21,7 +33,7 @@ const UPDATE_MIN = 15 * 24 * 60;
 const UPSTREAM = {
   'allenk/GeminiWatermarkTool': { sha: '7c6a99f2c3df97eb3c430ef87a0c962aea5cb80e', tag: 'v0.3.2', used: 'sparkle alpha maps / detection ideas' },
   'Vanilagy/mp4-muxer': { sha: '0ab3652250f12e97dde4927b4ddcb2c2f2891197', tag: 'v5.2.2', used: 'MP4 export for cleaned videos (bundled mp4-muxer.js)' },
-  'GargantuaX/gemini-watermark-remover': { sha: '4fb1433649e01e626b7cae3c7ae02721e0ab0e65', tag: 'v1.0.46', used: 'Veo text-mark detector & alpha templates' }
+  'GargantuaX/gemini-watermark-remover': { sha: '3343ce95c63cacb07cf146e21060b48da5fd06ed', tag: 'v1.0.48', used: 'Veo text-mark detector, alpha templates & logo placements' }
 };
 async function scheduleUpdates() {
   if (!(await chrome.alarms.get('wm-update'))) chrome.alarms.create('wm-update', { delayInMinutes: UPDATE_MIN, periodInMinutes: UPDATE_MIN });
@@ -63,29 +75,30 @@ async function checkUpdates(manual) {
   if (found.length && st.ui?.notify !== false) {
     const self = found.some(f => f.kind === 'self');
     chrome.notifications.create('wm-upd', {
-      type: 'basic', iconUrl: 'icons/128.png', requireInteraction: true,
+      type: 'basic', iconUrl: 'icons/128.png',
       title: self ? 'Sparkle Cleaner update available' : 'Watermark-removal source updated',
       message: found.map(f => f.kind === 'self' ? `Sparkle Cleaner ${f.from} → ${f.to}` : `${f.repo.split('/')[1]} ${f.from} → ${f.to}`).join('\n'),
-      buttons: [{ title: 'Reload extension' }, { title: 'Details' }]
+      ...(chrome.sidePanel ? { requireInteraction: true, buttons: [{ title: 'Reload extension' }, { title: 'Details' }] } : {}) // not supported by Firefox
     });
   }
   return { found, errors, lastCheck: u.lastCheck };
 }
-chrome.notifications.onButtonClicked.addListener((id, i) => {
+chrome.notifications.onButtonClicked?.addListener((id, i) => {
   if (id !== 'wm-upd') return;
   if (i === 0) chrome.runtime.reload();
-  else chrome.sidePanel.open ? chrome.windows.getCurrent(w => chrome.sidePanel.open({ windowId: w.id }).catch(() => {})) : 0;
+  else openPanel();
 });
-chrome.notifications.onClicked.addListener(id => { if (id === 'wm-upd') chrome.windows.getCurrent(w => chrome.sidePanel.open({ windowId: w.id }).catch(() => {})); });
+chrome.notifications.onClicked.addListener(id => { if (id === 'wm-upd') openPanel(); });
 
 async function ensureOffscreen() {
+  if (!chrome.offscreen) return; // Firefox: the background page has a DOM and loads offscreen.js itself
   if (await chrome.offscreen.hasDocument()) return;
   await chrome.offscreen.createDocument({
     url: 'offscreen.html', reasons: ['AUDIO_PLAYBACK', 'BLOBS'],
     justification: 'Process downloaded images/videos locally (canvas + video decoding)'
   });
 }
-const toDataUrl = blob => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(blob); });
+const blobToUrl = blob => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(blob); });
 
 chrome.runtime.onMessage.addListener((msg, sender, send) => {
   if (msg?.type === 'wm-ensure') { ensureOffscreen().then(() => send({ ok: true }), e => send({ ok: false, error: String(e) })); return true; }
@@ -95,7 +108,7 @@ chrome.runtime.onMessage.addListener((msg, sender, send) => {
     (async () => {
       const r = await fetch(msg.url, { credentials: 'include' });
       if (!r.ok) throw new Error('HTTP ' + r.status);
-      send({ ok: true, dataUrl: await toDataUrl(await r.blob()) });
+      send({ ok: true, dataUrl: await blobToUrl(await r.blob()) });
     })().catch(e => send({ ok: false, error: String(e) }));
     return true;
   }

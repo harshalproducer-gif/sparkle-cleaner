@@ -65,7 +65,7 @@ async function detect() {
   }
   const c = origCv.getContext('2d', { willReadFrequently: true });
   const f = WM.findSparkle(c, origCv.width, origCv.height, S, hint);
-  if (f && f.ncc >= f.min) { f.g = WM.estimateGain(c, f); plan = { kind: 'sparkle', f }; return `Sparkle found at ${f.x},${f.y} (${f.n}×${f.h || f.n}px, ${VN[f.s.id]}, match ${f.ncc.toFixed(2)}, auto opacity ×${f.g.toFixed(2)}).`; }
+  if (f && f.ncc >= f.min) { f.g = f.g || WM.estimateGain(c, f); plan = { kind: 'sparkle', f }; return `Sparkle found at ${f.x},${f.y} (${f.n}×${f.h || f.n}px, ${VN[f.s.id]}, match ${f.ncc.toFixed(2)}, auto opacity ×${f.g.toFixed(2)}).`; }
   plan = null; return `No Gemini sparkle detected (best match ${f ? f.ncc.toFixed(2) : '0'}). Click the sparkle on the preview, or lower “Min match”.`;
 }
 async function redetect() {
@@ -190,6 +190,9 @@ $('#ver').textContent = chrome.runtime.getManifest().version;
 })();
 
 // ---- updates ----
+// Writing an update into the extension folder needs a file API that Firefox doesn't have; there, 'View' leads to the download.
+const canApply = typeof showDirectoryPicker === 'function';
+$('#dirRow').hidden = !canApply;
 const fmtAgo = t => { const d = Math.floor((Date.now() - t) / 864e5); return d < 1 ? 'today' : d + ' day' + (d > 1 ? 's' : '') + ' ago'; };
 async function renderUpdates() {
   const { updates, updateFeed } = await chrome.storage.local.get(['updates', 'updateFeed']);
@@ -202,7 +205,7 @@ async function renderUpdates() {
     s.textContent = p.kind === 'self' ? `Sparkle Cleaner ${p.from} → ${p.to}` : `${p.repo} ${p.from} → ${p.to}`;
     const a = document.createElement('a'); a.href = p.url; a.target = '_blank'; a.textContent = 'View'; a.className = 'link';
     d.append(s, a);
-    if (p.kind === 'self') {
+    if (p.kind === 'self' && canApply) {
       const ap = document.createElement('button'); ap.className = 'btn mid'; ap.style.cssText = 'flex:none;padding:0 12px'; ap.textContent = 'Apply update';
       ap.onclick = () => applyUpdate(p, ap); d.append(ap);
     }
