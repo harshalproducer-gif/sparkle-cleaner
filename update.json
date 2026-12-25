@@ -1,7 +1,7 @@
 {
-  "version": "2.1.0",
-  "url": "https://github.com/harshalproducer-gif/sparkle-cleaner/releases/tag/v2.1.0",
-  "notes": "Adds Apply update (writes new releases into your extension folder) and tracks gemini-watermark-remover v1.0.46.",
-  "zip": "https://github.com/harshalproducer-gif/sparkle-cleaner/releases/download/v2.1.0/SparkleCleaner-2.1.0.zip",
-  "sha256": "fad6f295a28604a3b1f390a0d6f29ca5940828f452fb80ab67037db268de6841"
+  "version": "2.2.0",
+  "url": "https://github.com/harshalproducer-gif/sparkle-cleaner/releases/tag/v2.2.0",
+  "notes": "Better sparkle detection, fixes cleaning directly on the page in Chrome, and adds a Firefox version.",
+  "zip": "https://github.com/harshalproducer-gif/sparkle-cleaner/releases/download/v2.2.0/SparkleCleaner-2.2.0.zip",
+  "sha256": "2ae7b39e2809adcf06f56b72cbdcf4d430b8744cd5c23ec25644013b931eec90"
 }
